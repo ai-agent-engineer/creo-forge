@@ -5,7 +5,9 @@ The caller's old end cards are dark screens (a logo and a call to action over a 
 file; the caller's scenes are bright. So the end card = the run of dark frames that reaches the end of the file.
 
 find_cut(src)          where the old card starts (kind: card | none | refuse)
-matches(src, card, c)  the tail already is the new card (the frames match the new card, allowing a small time shift)
+matches(src, card, c)  the tail already is the new card (the frames match the new card, allowing a small time shift,
+                       and no horizontal band differs: cards that differ only in their call-to-action word match on the
+                       whole frame, so the text band decides)
 swap(src, card, out)   the new card in the old card's place, then the checks below
 
 What a swap keeps, so that only the end picture changes:
@@ -46,6 +48,11 @@ CHECK_W, CHECK_H = 108, 192
 MAX_KEEP_DIFF = 6.0       # a re-encode at crf 17 differs by ~1–3
 MAX_CARD_DIFF = 5.0       # a re-encoded copy of the card < 1; another card 12–18
 MATCH_SHIFT_S = 0.6       # matches(): the card may start up to this much earlier / later than the found cut
+MATCH_STEP_S = 0.1        # matches(): shift grid; a card animates all the time, 0.1 s off already costs ~5 in a band
+BAND_ROWS = 16            # matches(): the check frame cut into this many horizontal bands
+MAX_BAND_DIFF = 12.0      # matches(): worst band of the same card <= 1 re-encoded, <= 8 at 0.1 s off mid-animation; a card
+                          # with another word >= 17 in its text band (2026-12-04: TAKE QUIZ / HAZ EL TEST / FAIS LE TEST
+                          # differ by only 1.9-6.9 on the whole frame, 17-53 in the band)
 MAX_BYTES = 95 * 2 ** 20  # the caller's hosting takes one PUT up to ~100 MB; a bigger output is re-encoded at a higher crf
 
 
@@ -169,18 +176,30 @@ def at(k, fps):
     return (k - 0.5) / fps
 
 
+def band_diff(a, b):
+    """The worst of BAND_ROWS horizontal bands (mean abs diff, 0–255): a different word in one line shows here, while
+    the whole-frame mean dilutes it with the shared ground and logo (2026-12-04)."""
+    d = np.abs(a - b).reshape(CHECK_H, CHECK_W)
+    h = CHECK_H // BAND_ROWS
+    return max(float(d[i * h:(i + 1) * h].mean()) for i in range(BAND_ROWS))
+
+
 def matches(src, card, info):
-    """→ (bool, diffs): the source's tail already shows `card`. Each check frame is compared with the card's frames
-    within ±MATCH_SHIFT_S of the same offset (the card may start a little off the found cut); the best match counts."""
+    """→ (bool, {'diff': [...], 'band': [...]}): the source's tail already shows `card`. Each check frame is compared
+    with the card's frames within ±MATCH_SHIFT_S of the same offset (the card may start a little off the found cut); the
+    best shift counts. A match needs the whole frame (<= MAX_CARD_DIFF) AND its worst band (<= MAX_BAND_DIFF) close, so
+    a card with the same design and another word (one language's legal card on another language's video) is swapped."""
     c = probe(card)
     cut, slot = info['cut_at'], info['card_s']
-    out = []
+    out, bands = [], []
     for t in check_times(slot, c['dur']):
         a = grab(src, cut + t)
-        best = min(diff(a, grab(card, min(c['dur'] - 0.05, max(0.0, t + s))))
-                   for s in np.arange(-MATCH_SHIFT_S, MATCH_SHIFT_S + 1e-6, 0.2))
-        out.append(round(best, 2))
-    return max(out) <= MAX_CARD_DIFF, out
+        best = min(((diff(a, g), band_diff(a, g)) for g in
+                    (grab(card, min(c['dur'] - 0.05, max(0.0, t + s)))
+                     for s in np.arange(-MATCH_SHIFT_S, MATCH_SHIFT_S + 1e-6, MATCH_STEP_S))), key=lambda x: x[0])
+        out.append(round(best[0], 2))
+        bands.append(round(best[1], 1))
+    return max(out) <= MAX_CARD_DIFF and max(bands) <= MAX_BAND_DIFF, {'diff': out, 'band': bands}
 
 
 def encode(src, card, out, s, c, n, slot, crf):

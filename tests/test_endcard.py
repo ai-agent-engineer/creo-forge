@@ -38,6 +38,7 @@ def make(path, parts, audio=True):
 
 SCENE = f'testsrc2=s={SIZE}:r={RATE}'     # bright, busy: never dark
 OLD, NEW = card_src(300), card_src(200)   # two cards that share ground and logo, the CTA moved
+WORD = NEW + ',drawbox=x=60:y=212:w=150:h=16:color=0x140a16:t=fill'   # NEW with a dark «word» on its button
 
 
 @unittest.skipUnless(FF, 'ffmpeg not installed')
@@ -50,6 +51,7 @@ class EndCard(unittest.TestCase):
         cls.none = make(f'{cls.d}/none.mp4', [(SCENE, 8)])
         cls.dark = make(f'{cls.d}/dark.mp4', [(OLD, 12)])
         cls.card = make(f'{cls.d}/card.mp4', [(NEW, 3)])     # shorter than the slot: its last frame is held
+        cls.word = make(f'{cls.d}/word.mp4', [(SCENE, 6), (WORD, 4)])
 
     @classmethod
     def tearDownClass(cls):
@@ -73,6 +75,13 @@ class EndCard(unittest.TestCase):
         ok, _ = ec.matches(self.cur, self.card, ec.find_cut(self.cur))
         self.assertTrue(ok)
         ok, d = ec.matches(self.old, self.card, ec.find_cut(self.old))
+        self.assertFalse(ok, d)
+
+    def test_matches_other_word(self):
+        """Same ground, logo and button, another word on the button (one language's legal card on another language's
+        video, 2026-12-04): the whole frame differs by little, the text band decides → not the new card."""
+        ok, d = ec.matches(self.word, self.card, ec.find_cut(self.word))
+        self.assertLessEqual(max(d['diff']), ec.MAX_CARD_DIFF * 2)
         self.assertFalse(ok, d)
 
     def test_swap(self):
